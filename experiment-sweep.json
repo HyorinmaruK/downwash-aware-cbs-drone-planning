@@ -1,0 +1,11 @@
+{
+  "families": ["random", "urban", "warehouse"],
+  "densities": [0.3],
+  "n": [16, 32, 64, 128],
+  "seeds": 10,
+  "planners": ["pp-rr", "cbs", "ecbs", "cpcbs1", "cpcbs2", "cpcbs4",
+               "cpcbs8", "cpcbs16", "cpcbs32", "cpcbs-n"],
+  "time_limit_s": 60, "budget": 1000, "ecbs_w": 1.2,
+  "horizon": 600, "min_dist": 10, "prune_below": 0.05, "jobs": 3,
+  "instrument": true, "out_dir": "results/sweep", "out_name": "sweep.jsonl"
+}

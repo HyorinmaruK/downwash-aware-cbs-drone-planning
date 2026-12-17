@@ -1,0 +1,1082 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\algnewcommand{\IfThen}[2]{\State \algorithmicif\ #1\ \algorithmicthen\ #2}
+\newcommand{\LB}{\mathrm{LB}}
+\newcommand{\SOC}{\mathrm{SOC}}
+\newcommand{\kmax}{\kappa_{\max}}
+
+\begin{document}
+
+\title{Conflict-Free 3D Motion Planning for Multi-Drone Teams: A Downwash-Aware Hybrid of CBS and Prioritized Planning}
+
+\author{\IEEEauthorblockN{Islam Kenges}
+\IEEEauthorblockA{Department of Mechanical Engineering\\
+Boston University, Boston, MA, USA\\
+kenges@bu.edu}}
+
+\maketitle
+
+\begin{abstract}
+Planning collision-free paths for a team of quadrotors usually means choosing
+between optimal Conflict-Based Search (CBS), which stops scaling once many
+drones interact, and prioritized planning (PP), which scales but says nothing
+about plan quality. We propose Cluster-Prioritized CBS (CP-CBS), which merges
+conflicting drones into clusters of at most $\kmax$ drones, solves each cluster
+optimally with CBS, and resolves the remaining conflicts between clusters by
+priorities. The merge phase yields, at no extra cost, a lower bound on the
+optimal sum of costs, so every plan carries a certificate of how far it can be
+from optimal. We evaluate it on a downwash-aware 3D benchmark with an exact
+conflict test and an independent verifier: 3150 runs over nine map settings and
+teams of 8 to 128 drones.
+With $\kmax=8$ and 128 drones, CP-CBS certifies a median optimality gap of
+0.36\,\%, proves 22\,\% of its plans optimal, and costs a median 0.30\,\% above
+the best plan found, against 1.83\,\% for PP. It solves 91\,\% of these
+instances (ECBS 87\,\%, CBS 60\,\%, PP 98\,\%).
+When the vertical downwash radius grows from 0.4 to 0.8\,m, CP-CBS stays a
+median 1.2--1.5\,\% cheaper than PP and solves 18--50 percentage points more
+instances than CBS, but its cost premium over ECBS grows from 0 to 0.91\,\%.
+A trajectory layer turns each plan into a $C^2$ trajectory on the same paths and
+schedule and certifies its separation; it certified every plan it was given.
+On two MovingAI benchmark maps, our CBS reproduces the optimum of the official
+EECBS code on every instance it solves. In a physics simulator with Crazyflie
+dynamics, no flight had a drone--drone contact, and with the certified
+trajectories all 12 plans kept the planned separation at 0.1--0.2\,m/s (scaled),
+without downwash or under a downwash model we capped, but not at higher speeds
+or under the stock downwash model.
+\end{abstract}
+
+\section{Introduction}
+
+Teams of quadrotors that share a 3D workspace must reach their goals without
+colliding with obstacles or with each other, in applications such as inspection,
+search and rescue and warehouse flight~\cite{shakhatreh2019,honig2018}. When the
+map is known and the mission is planned before takeoff, a central planner can
+compute all paths jointly. This is a multi-agent path finding (MAPF) problem,
+but most MAPF solvers are designed and evaluated for point agents on 2D
+grids~\cite{stern2019}. Quadrotors differ in two ways: they fly in
+3D~\cite{chung2018survey}, and a drone below another is disturbed by its
+downwash, so the vertical separation they need is larger than the horizontal
+one~\cite{preiss2017downwash,kiran2025downwash}.
+
+Two families of solvers bracket the design space. CBS~\cite{sharon2015cbs}
+resolves conflicts one at a time by adding constraints and returns plans with
+the minimum sum of costs, but optimal MAPF is NP-hard and optimal solvers do not
+scale as agents interact~\cite{barer2014ecbs}. PP~\cite{erdmann1986,silver2005}
+plans the drones one after another, each avoiding those planned before it. It
+works well in practice but is neither complete nor optimal~\cite{cap2015,ma2019pbs}.
+Between them lie bounded-suboptimal variants of
+CBS~\cite{barer2014ecbs,li2021eecbs} and methods that plan groups of agents
+jointly~\cite{standley2010,sharon2012macbs,chan2020necbs}. Downwash changes the
+structure of conflicts: two drones can conflict in different cells, one above
+the other, or in the middle of a step without sharing a cell or an edge
+(Fig.~\ref{fig:conflicts}). H\"onig et al.~\cite{honig2018} capture such
+generalized conflicts and plan labeled teams with bounded-suboptimal CBS, and
+Preiss et al.~\cite{preiss2017downwash} plan unlabeled teams with an integer
+program. Hierarchical swarm planners~\cite{pan2024hierarchical} already combine
+downwash-aware ECBS and prioritized planning, but inside spatial cells and for
+replanning, not as a controlled comparison. How the choice between CBS-type and
+prioritized solvers affects plan quality and runtime as a 3D team grows has
+not been measured on a common benchmark.
+
+We make three contributions:
+\begin{enumerate}
+\item \emph{CP-CBS}, which merges conflicting drones into clusters of at most
+$\kmax$ drones, solves each with CBS and resolves the conflicts left between
+clusters by priorities. It is PP for $\kmax=1$ and optimal for $\kmax\ge N$
+with an unlimited merge budget (Proposition~\ref{prop:endpoints}); for every cap, its merge phase certifies how
+far each plan can be from optimal (Proposition~\ref{prop:bound}).
+\item \emph{A downwash-aware 3D benchmark}: three map families at three
+densities, a closed-form test for the generalized conflicts
+of~\cite{honig2018} on a uniform grid, an independent plan verifier, and a
+trajectory layer that turns plans into $C^2$ trajectories on the same paths and
+schedule and certifies their separation (Proposition~\ref{prop:traj}).
+\item \emph{A controlled comparison} of CBS, ECBS, EECBS, two PP variants and
+CP-CBS that share one low-level search and one conflict test, checked against
+the official EECBS on standard MAPF maps, in point-mass tracking and in a
+physics simulator, with scripts that recompute every reported number from the
+released run records.
+\end{enumerate}
+
+\section{Related Work}\label{sec:related}
+
+\emph{Prioritized planning.} Erdmann and Lozano-P\'erez~\cite{erdmann1986}
+plan each object in a configuration space-time that contains the
+higher-priority objects; Silver~\cite{silver2005} made this practical with
+Cooperative A*, whose space-time A* all our planners use. \v{C}\'ap et
+al.~\cite{cap2015} study when PP is guaranteed to succeed, and PBS~\cite{ma2019pbs}
+searches over partial priority orders and proves limits of PP. None of these
+works model downwash or measure the optimality gap of PP in 3D.
+
+\emph{CBS, bounded suboptimality and agent grouping.} CBS~\cite{sharon2015cbs}
+branches on conflicts at a high level and plans one agent at a time at a low
+level. ECBS~\cite{barer2014ecbs} replaces both levels by focal search and bounds
+the cost within a factor $w$ of the optimum; EECBS~\cite{li2021eecbs} uses
+explicit estimation search at the high level and is a stronger
+bounded-suboptimal baseline. Standley's independence
+detection~\cite{standley2010} plans agents independently and merges and
+optimally replans groups whose paths conflict; MA-CBS~\cite{sharon2012macbs}
+merges two agents once their conflict count exceeds a threshold $B$ and stays
+optimal for every $B$; Nested ECBS~\cite{chan2020necbs} merges agents in the
+same way but resolves the conflicts inside a meta-agent with ECBS, keeping
+bounded suboptimality; and DAG-ECBS~\cite{zhang2025dag} merges and replans
+groups that interact inside a windowed planner so that each group is
+$w$-bounded. In all of these, merging is triggered by conflicts (or conflict
+counts) and the merged groups may grow to any size. MAPF-LNS2~\cite{li2022lns2}
+repairs colliding plans by replanning subsets of agents with a prioritized
+planner but never plans a subset jointly. CP-CBS keeps conflict-driven merging
+but caps the cluster \emph{size} at $\kmax$ and resolves the conflicts the cap
+leaves between clusters by priorities, which gives up optimality in exchange for
+a bounded merge cost. Among the works we checked, none caps the group size in
+this way. The lower bound obtained from optimally solved groups is Standley's
+argument~\cite{standley2010}; anytime solvers such as AOC-CBS~\cite{combrink2026aoc}
+also return incumbents with a certified gap, from an additional exact
+lower-bound search and a portfolio of repair functions that includes
+prioritized planning, whereas CP-CBS reads its bound off the merge phase.
+
+\emph{Continuous time.} CCBS~\cite{andreychuk2022ccbs} removes discrete time
+steps from CBS, and MAPF-POST~\cite{honig2016} turns discrete plans into
+schedules with velocity limits for ground robots. We plan in discrete time and
+borrow only their continuous-time safety check, which we apply exactly along
+every motion segment. Preiss et al.~\cite{preiss2017downwash} and H\"onig et
+al.~\cite{honig2018} turn discrete plans into smooth trajectories by
+optimization; our trajectory layer is simpler: it keeps every drone on its
+planned segments and schedule, changes only the timing within a step, and
+certifies the result with the same ellipsoid model.
+
+\emph{Quadrotor teams.} Preiss et al.~\cite{preiss2017downwash} model each
+quadrotor as an axis-aligned ellipsoid, define downwash vertex and edge
+conflicts for an unlabeled grid planner, and smooth the result into
+trajectories. H\"onig et al.~\cite{honig2018} extend this to roadmaps annotated
+with generalized conflicts (MAPF/C) and plan up to 200 simulated quadrotors with
+an adapted ECBS. Pan et al.~\cite{pan2024hierarchical,pan2025hierarchical}
+partition the workspace into cells planned with downwash-aware ECBS and
+prioritized planning with safe intervals, scaling to large swarms with
+replanning and trajectory optimization. Kiran et al.~\cite{kiran2025downwash}
+measure that the downwash between Crazyflie pairs extends much farther
+vertically than horizontally, which supports the ellipsoid model and motivates
+our sensitivity study of its vertical radius. Decentralized
+planners~\cite{zhou2022swarm} fly swarms through unknown clutter online and give
+no guarantee on global plan quality. We adopt the ellipsoid model and
+generalized conflicts and add a controlled CBS-versus-PP comparison and the
+hybrid.
+
+\section{Problem Formulation}\label{sec:problem}
+
+\emph{Workspace and plans.} The workspace is a $30\times30\times10$\,m box of
+cubic voxels of side $h=0.5$\,m. Let $V\subset\mathbb{Z}^3$ be the free voxels,
+$c(v)\in\mathbb{R}^3$ the center of voxel $v$, and $G=(V,E)$ the graph that
+joins each voxel to its six face neighbors and to itself (a wait), with
+shortest-path distance $d(u,v)$. Drone $i\in I=\{1,\dots,N\}$ has a start
+$s_i\in V$ and an assigned goal $g_i\in V$. Time advances in steps of
+$\Delta t=0.5$\,s. A path $\pi_i$ is a sequence $\pi_i(0)=s_i,\pi_i(1),\dots$
+with $(\pi_i(t),\pi_i(t+1))\in E$ that reaches $g_i$ and stays there; its cost
+is the arrival time $T_i$, the smallest $t$ with $\pi_i(t')=g_i$ for all
+$t'\ge t$. Within a step a drone moves at constant velocity,
+$p_i(t+\alpha)=(1-\alpha)\,c(\pi_i(t))+\alpha\,c(\pi_i(t+1))$ for
+$\alpha\in[0,1]$, i.e., at 1\,m/s. A plan $\pi_P=(\pi_i)_{i\in P}$ assigns a
+path to each drone of a set $P\subseteq I$, and its sum of costs is
+$\SOC(\pi_P)=\sum_{i\in P}T_i$.
+
+\emph{Drone model.} Following~\cite{preiss2017downwash}, a drone at $p$ occupies
+the ellipsoid $\{p+Ex:\|x\|_2\le1\}$ with $E=\operatorname{diag}(r,r,r_z)$.
+Drones $i$ and $j$ are separated at time $\tau$ if
+\begin{equation}\label{eq:sep}
+\|E^{-1}(p_i(\tau)-p_j(\tau))\|_2\ \ge\ 2.
+\end{equation}
+We use $r=0.2$\,m (a 0.12\,m body plus a 0.08\,m margin) and $r_z=0.6$\,m, a
+modeling choice that we vary in Section~\ref{sec:rz}. Obstacles are checked
+against a ball of radius $r$; since every move joins the centers of adjacent
+free voxels and $r<h/2$, avoiding obstacles reduces to staying in $V$. A plan
+is \emph{collision-free} if~\eqref{eq:sep} holds for every pair of its drones
+at every time $\tau\ge0$.
+
+\emph{Conflicts.} A conflict $\langle i,j,t\rangle$ is a violation
+of~\eqref{eq:sep} for some $\tau\in[t,t+1]$. Both drones move linearly during
+the step, so with $d_0=p_i(t)-p_j(t)$ and $\delta=p_i(t+1)-p_j(t+1)-d_0$ the
+function $q(\alpha)=\|E^{-1}(d_0+\alpha\delta)\|_2^2$ is a convex quadratic, and
+the step is conflict-free if and only if
+\begin{equation}\label{eq:step}
+q(\alpha^\star)\ge4,\qquad
+\alpha^\star=\operatorname{clip}_{[0,1]}\!\left(-\frac{(E^{-1}d_0)^{\top}E^{-1}\delta}{\|E^{-1}\delta\|_2^2}\right),
+\end{equation}
+with $\alpha^\star=0$ if $\delta=0$. The test is exact for the motion model, so
+conflicts are detected in continuous time although planning is discrete. It
+is a \emph{vertex conflict} if $q(0)<4$ and a \emph{motion conflict} otherwise;
+these are the generalized conflicts of~\cite{honig2018} in closed form. Each
+drone moves at most one voxel per step, so two drones can conflict only if
+their voxels at the start of the step differ by at most $2$ in $x$ and $y$ and
+$2+\lceil 2r_z/h\rceil-1$ in $z$; the planners index drones by voxel and test
+only these neighbors. Fig.~\ref{fig:conflicts} shows the two effects that
+separate the problem from 2D MAPF: hovering drones conflict up to two voxels
+apart in a column, and two drones that cross a voxel at right angles come within
+$h/\sqrt2\approx0.35$\,m${}<2r$ halfway through a step without sharing a cell or
+an edge.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/conflict_model.pdf}
+  \caption{\textbf{Downwash makes conflicts depend on 3D geometry, not only on
+  shared cells.} (a)~Side view: the exclusion region of drone~$i$ (dashed)
+  covers the two voxels above and below it, while~$j$, one voxel over and one
+  up, is separated. (b)~Top view of one step: $j$ enters the voxel that $i$
+  leaves at a right angle; halfway through, their centers are 0.35\,m apart,
+  less than $2r=0.4$\,m ($h=0.5$\,m, $r=0.2$\,m, $r_z=0.6$\,m).}
+  \label{fig:conflicts}
+\end{figure}
+
+\emph{Objective and bounds.} The objective is the sum of costs. Let $C^\star(P)$
+be the minimum sum of costs of a collision-free plan of the drones in $P$ alone,
+and $C^\star=C^\star(I)$. The sum $\LB_0=\sum_i d(s_i,g_i)$ is a lower bound on
+$C^\star$, so $\SOC/\LB_0\ge\SOC/C^\star$ bounds the suboptimality of any plan.
+The run records also store makespan and path length.
+
+\section{Planners}\label{sec:planners}
+
+\emph{Shared low-level search.} All planners call one space-time
+A*~\cite{silver2005} over states $(v,t)$ with the exact heuristic $d(v,g_i)$,
+computed once per drone by breadth-first search. A move is pruned if it
+violates a constraint of the calling planner or, by~\eqref{eq:step}, conflicts
+with a \emph{reserved} path; a reserved drone stays at its goal after it
+arrives, and a path may end at its goal only if it can wait there forever. Ties
+in $f$ are broken toward fewer conflicts with the other drones' current paths,
+using Standley's conflict avoidance table~\cite{standley2010}. Each search is
+limited to 600 steps (over four times the 137-step diameter of the
+obstacle-free grid) and
+$3\times10^5$ expansions; our guarantees assume that neither limit binds.
+
+\emph{CBS and its bounded-suboptimal variants.} CBS~\cite{sharon2015cbs} runs a
+best-first search over a constraint tree. When the plan of an expanded node
+has a conflict, CBS creates two children, using the split of~\cite{honig2018}
+for generalized conflicts: a vertex conflict at step $t$ with $\pi_i(t)=u$ and
+$\pi_j(t)=w$ yields the vertex constraints $(i,u,t)$ and $(j,w,t)$, and a
+motion conflict forbids drone $i$ its move $u\to u'$ and drone $j$ its move
+$w\to w'$ at step $t$ (either may be a wait). Every collision-free plan avoids
+at least one of the two, so each split keeps every collision-free plan in one
+child and CBS remains optimal. ECBS~\cite{barer2014ecbs} ($w=1.2$) replaces both
+levels by focal search and returns a plan with $\SOC\le w\,\LB\le wC^\star$,
+where $\LB$ is the smallest sum of low-level lower bounds over the open nodes.
+Our EECBS~\cite{li2021eecbs} ($w=1.2$) follows Section~3 of their paper and
+their public code: it keeps the ECBS low level and runs explicit estimation
+search at the high level over three orderings of the open nodes (by lower bound,
+by the estimate $\hat f=\SOC+\hat h$, and, among the nodes with
+$\hat f\le w\min\hat f$, by the number of conflicting pairs), and it learns
+$\hat h$ online from the one-step cost and conflict errors of the best child of
+every expanded node. It expands the best focal node if its cost is at most
+$w\,\LB$, else the node with the smallest $\hat f$ under the same condition,
+else the node with the smallest lower bound, so every plan costs at most
+$wC^\star$. It omits their Section~4 add-ons (bypassing, conflict
+prioritization, symmetry reasoning and the WDG heuristic), so it is weaker than
+the published solver; Section~\ref{sec:movingai} compares against the official
+implementation, and Appendix~\ref{app:runs} checks its bounds against CBS
+optima.
+
+\emph{Prioritized planning.} PP plans the drones in a priority order; a drone
+keeps its shortest path if it has no conflict with the earlier drones and
+otherwise runs the low-level search with their paths
+reserved~\cite{erdmann1986,silver2005}. \emph{PP-fixed} orders the drones by
+decreasing $d(s_i,g_i)$; \emph{PP-RR} starts with this order and, after each
+failure, restarts with a uniformly random order until it succeeds or time runs
+out.
+
+\begin{algorithm}[t]
+\caption{Cluster-Prioritized CBS (CP-CBS)}\label{alg:cpcbs}
+\small
+\begin{algorithmic}[1]
+\Require map $G$, starts and goals, cap $\kmax$, budget $B$
+\State $\mathcal{C}\gets\{\{1\},\dots,\{N\}\}$;\ $\pi_i\gets$ shortest path of each drone $i$
+\State $F\gets\emptyset$ \Comment{pairs whose merge failed}
+\Loop \Comment{Phase 1}
+  \State $P,Q\gets$ clusters in the earliest conflict with
+  \Statex \hspace{\algorithmicindent}$|P|+|Q|\le\kmax$ and $\{P,Q\}\notin F$
+  \IfThen{no such pair exists}{\textbf{break}}
+  \State $(\mathit{ok},\pi_{P\cup Q})\gets\textsc{CBS}(P\cup Q,\ \text{no reservations},\ B)$
+  \If{$\mathit{ok}$}
+    \State replace $P$ and $Q$ in $\mathcal{C}$ by $P\cup Q$
+  \Else
+    \State $F\gets F\cup\{\{P,Q\}\}$
+  \EndIf
+\EndLoop
+\State $\LB_1\gets\sum_{P\in\mathcal{C}}\SOC(\pi_P)$;\ $\sigma\gets$ clusters by decreasing key \Comment{Phase 2}
+\Repeat
+  \State $\hat\pi\gets\pi$;\ $\mathit{ok}\gets\mathit{true}$
+  \For{$k=1,\dots,|\mathcal{C}|$}
+    \State $R\gets$ paths in $\hat\pi$ of clusters $\sigma_1,\dots,\sigma_{k-1}$
+    \If{$\hat\pi_{\sigma_k}$ conflicts with $R$}
+      \State $(\mathit{ok},\hat\pi_{\sigma_k})\gets\textsc{CBS}(\sigma_k,\ R,\ B)$
+      \IfThen{not $\mathit{ok}$}{$\sigma\gets$ random order; \textbf{break}}
+    \EndIf
+  \EndFor
+\Until{$\mathit{ok}$ or the time limit is reached}
+\State \Return $\hat\pi$ and $\LB_1$ if $\mathit{ok}$, otherwise failure
+\end{algorithmic}
+\end{algorithm}
+
+\emph{Cluster-Prioritized CBS.} CP-CBS (Algorithm~\ref{alg:cpcbs}) has two
+phases. Phase~1 is independence detection~\cite{standley2010} with a cap on the
+cluster size: starting from one cluster per drone with its shortest path, it
+repeatedly takes the earliest conflict between two clusters $P$ and $Q$ with
+$|P|+|Q|\le\kmax$ whose merge has not failed before and solves $P\cup Q$ with
+CBS, ignoring all other clusters. If CBS succeeds within $B$ high-level
+expansions, the union replaces $P$ and $Q$; otherwise the pair is marked
+failed. The cost of independence detection is dominated by the largest cluster
+it must replan~\cite{standley2010}, and $\kmax$ and $B$ bound that cost.
+Phase~2 resolves the remaining conflicts by priorities: clusters are sorted by
+the largest $d(s_i,g_i)$ of their members (ties by smallest index), and in that
+order each cluster keeps its Phase-1 plan if it has no conflict with the
+clusters before it and is otherwise replanned by CBS with their paths
+reserved. If a cluster cannot be planned, Phase~2 restarts from the Phase-1
+plans in a random cluster order, as PP-RR does.
+
+\begin{proposition}\label{prop:endpoints}
+(a) Every plan returned by CP-CBS is collision-free. (b) With $\kmax=1$, CP-CBS
+returns the same plan as PP-RR given the same random orders. (c) With
+$\kmax\ge N$ and $B=\infty$, every plan CP-CBS returns has sum of costs
+$C^\star$.
+\end{proposition}
+
+\begin{proposition}\label{prop:bound}
+Let $\LB_1$ be the sum of costs of the cluster plans at the end of Phase~1. Then
+$\LB_0\le\LB_1\le C^\star$, so a plan returned by CP-CBS satisfies
+$\SOC/C^\star\le\SOC/\LB_1$ and is optimal if $\SOC=\LB_1$.
+\end{proposition}
+
+Proofs are in Appendix~\ref{app:proofs}. For $1<\kmax<N$, CP-CBS is, like PP,
+neither complete nor optimal, but Proposition~\ref{prop:bound} measures what it
+gives up on every instance at no extra cost. CBS certifies its own plans, ECBS
+and EECBS report $\LB$, and PP has only $\LB_0$; we report each planner's
+\emph{certified gap} $\SOC/\LB-1$ with its best available bound.
+
+\emph{Independent verifier.} A separate program reads the map and the plan from
+files and checks that each path starts at $s_i$, uses only edges of $G$,
+reaches $g_i$ and stays there; that each body keeps a distance $r$ from every
+occupied voxel; and that~\eqref{eq:step} holds for all pairs over every step,
+without the voxel index the planners use. A run counts as a success only if the
+verifier accepts its plan.
+
+\section{From Plans to Trajectories}\label{sec:traj}
+
+A plan moves every drone at constant velocity with instantaneous turns, which
+no quadrotor can fly. The trajectory layer keeps each drone's path and the step
+schedule and changes only how a drone moves within a step: on step $t$, drone
+$i$ follows its planned segment with a time scaling,
+\begin{equation}\label{eq:traj}
+p_i(t+\tau)=c(\pi_i(t))+s_{\sigma\sigma'}(\tau)\,\bigl(c(\pi_i(t+1))-c(\pi_i(t))\bigr),
+\end{equation}
+$\tau\in[0,1]$, where $s_{\sigma\sigma'}$ is the quintic polynomial with
+$s(0)=0$, $s(1)=1$, $s'(0)=\sigma$, $s'(1)=\sigma'$ and
+$s''(0)=s''(1)=0$~\cite{lynch2017modern}, and $\sigma,\sigma'\in\{0,1\}$ are the
+speeds at the two waypoints in units of $h/\Delta t$. A drone keeps full speed
+($\sigma=1$) through a waypoint where it continues straight and stops
+($\sigma=0$) at every turn, wait, start and goal. All four scalings are
+monotone, so a drone never leaves its segment and keeps the plan's obstacle
+clearance; velocity and acceleration are continuous at every waypoint, so the
+trajectory is $C^2$; and every drone reaches every voxel at the planned time.
+The peak speeds of the scalings are 1.875, 1.512 and 1 times $h/\Delta t$ for
+$(\sigma,\sigma')=(0,0)$, $(0,1)$ or $(1,0)$, and $(1,1)$, and their peak
+accelerations 5.77, 3.94 and 0 times $h/\Delta t^2$.
+
+Changing the timing inside a step can bring two drones closer than the plan
+does. If two drones use the same scaling on a step, or one of them waits, their
+relative position is $d_0+s(\tau)\delta$, which traverses the segment that
+\eqref{eq:step} has already certified. Only a pair that moves with different
+scalings needs a new check. Its scaled distance
+$f(\tau)=\|E^{-1}(p_i(t+\tau)-p_j(t+\tau))\|_2$ is Lipschitz with constant
+$L=\hat s_i\|E^{-1}m_i\|_2+\hat s_j\|E^{-1}m_j\|_2$, where $m_i$ is the move of
+drone $i$ and $\hat s_i$ the peak of $|s'|$ of its scaling, so with samples at
+$\tau_k=k/K$,
+\begin{equation}\label{eq:lip}
+\min_{\tau\in[\tau_k,\tau_{k+1}]}f(\tau)\ \ge\ \tfrac12\bigl(f(\tau_k)+f(\tau_{k+1})\bigr)-\frac{L}{2K}
+\end{equation}
+certifies the whole step ($K=128$). Where the bound falls below 2, both drones
+stop at both ends of that step, which gives them the same scaling there, and
+the check is repeated. The final trajectory is then verified again on its own:
+every nearby pair on every step, in closed form where the relative motion is a
+segment and with~\eqref{eq:lip} otherwise, with 16 times more samples where the
+bound is within the sampling slack of 2.
+
+\begin{proposition}\label{prop:traj}
+For a collision-free plan, the repair terminates, and the resulting trajectory
+is $C^2$, follows the planned paths on the planned schedule and keeps every pair
+of drones separated by~\eqref{eq:sep} at all times.
+\end{proposition}
+\begin{IEEEproof}
+Each repair changes at least one waypoint speed from 1 to 0 and none back, so
+the repair stops. At the latest it stops when every waypoint speed is 0; then
+every moving drone uses $s_{00}$, every pair has the relative path of the plan,
+and~\eqref{eq:sep} holds because the plan is collision-free. Otherwise every pair
+on every step either has the relative path of the plan or is certified
+by~\eqref{eq:lip}, which holds because $f$ is $L$-Lipschitz. At a waypoint
+the adjacent scalings have the same end speed in the same direction (straight
+waypoints) or zero velocity (all others), and zero acceleration.
+\end{IEEEproof}
+
+A uniform time stretch $\lambda$ (each step takes $\lambda\Delta t$) divides the
+peak speed by $\lambda$ and the peak acceleration by $\lambda^2$. For a
+quadrotor limited to 3\,m/s and 6\,m/s$^2$, the reference respects both limits
+for $\lambda\ge\max(1,\hat v/3,(\hat a/6)^{1/2})$, which is 1.387 when any drone
+makes a full stop on a single-step segment ($\hat a=11.5$\,m/s$^2$).
+
+\section{Experimental Setup}\label{sec:setup}
+
+\emph{Instances.} The generator produces $60\times60\times20$-voxel maps in three
+families: \emph{random} 1\,m cubes; \emph{urban} ground-anchored columns with
+1--4\,m square footprints and 2--10\,m heights; and \emph{warehouse} 2\,m-deep
+racks separated by 2\,m aisles with a cross-aisle every 10\,m. The target
+obstacle density is 10, 20 or 30\,\% of the voxels, which gives nine (family,
+density) cells; random and urban maps add obstacles until the target is reached
+(overshooting it by at most 1.1 points), and the rack height is rounded to whole
+voxels, so the warehouse maps are 9.3, 20.5 and 29.9\,\% occupied. For
+each cell and seed the generator draws one map and an ordered list of 128
+start--goal pairs in the largest connected free component, with starts and goals
+pairwise separated by~\eqref{eq:sep} and $d(s_i,g_i)\ge10$; the instance with
+$N$ drones uses the first $N$ pairs, so instances are nested across team sizes.
+We use $N\in\{8,16,32,64,128\}$ and 10 seeds per cell, i.e., 450 instances.
+
+\emph{Planners and budget.} The main study runs PP-fixed, PP-RR, CBS, ECBS and
+CP-CBS with $\kmax\in\{4,8,16\}$ and $B=10^3$, i.e., 3150 runs. Every run has a
+60\,s wall-clock limit, including the heuristics, on one CPU thread; all
+planners are Python/NumPy implementations that share the low-level search, the
+conflict test and the data structures. A planner that solves fewer than
+10\,\% of a cell's instances at some $N$ is not run at larger $N$ in that cell
+and counts as failing there. Further studies use their own configurations, and their runtimes are
+compared only within a study: a sweep of $\kmax$ (Section~\ref{sec:kappa}), an
+EECBS comparison (Section~\ref{sec:eecbs}), a check against the official EECBS
+on MovingAI maps (Section~\ref{sec:movingai}), a sensitivity study of $r_z$
+(Section~\ref{sec:rz}), and the trajectory, tracking and flight studies
+(Section~\ref{sec:dyn}). Run details are in Appendix~\ref{app:runs}.
+
+\emph{Metrics and statistics.} We record success (a verified plan within 60\,s),
+runtime (60\,s for failures), the cost above the best plan any planner of the
+same study found for the instance (the optimum whenever CBS solved it), and the
+certified gap. Results are pooled over the nine cells (90 instances per team
+size) unless stated otherwise. Success rates carry 95\,\% Wilson intervals;
+medians of cost carry bootstrap intervals over solved instances; and paired
+comparisons resample the 90 (cell, seed) maps, comparing costs only on the
+instances both planners solve. No plan in any study was rejected by the
+verifier.
+
+\section{Results}\label{sec:results}
+
+\begin{table}[t]
+\caption{Main study, pooled: success over all team sizes and, at $N=128$ (90
+instances), success, median runtime (failures count as 60\,s), median cost above
+the best plan found and median certified gap $\SOC/\LB-1$}\label{tab:main}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{figs/tab-main.tex}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figs/fig-main.pdf}
+  \caption{\textbf{Main study, pooled over the nine cells (90 instances per
+  point).} (a)~Success rate with 95\,\% Wilson intervals. (b)~Median runtime
+  with interquartile range; failures count as 60\,s. (c)~Median cost above the
+  best plan found, on solved instances, with interquartile range.}
+  \label{fig:main}
+\end{figure*}
+
+\subsection{Success, Cost and Runtime}
+Up to $N=32$ every planner solves at least 92\,\% of the instances
+(Fig.~\ref{fig:main}, Table~\ref{tab:main}). At $N=128$ the planners separate:
+PP-fixed solves 29\,\% [21, 39], CBS 60\,\% [50, 70], ECBS 87\,\% [78, 92],
+CP-CBS with $\kmax=4$, 8 and 16 solves 89\,\%, 91\,\% [83, 95] and 87\,\%, and
+PP-RR 98\,\% [92, 99]. The paired success difference between CP-CBS
+($\kmax=8$) and ECBS is $+4.4$ points $[-4.4,+13.3]$, so we do not claim that
+CP-CBS succeeds more often than ECBS; it does succeed more often than CBS
+($+31.1$ points $[+21.1,+41.1]$).
+
+Cost separates the planners more clearly. At $N=128$ the median cost above the
+best plan is 3.25\,\% for PP-fixed, 1.83\,\% [1.38, 2.08] for PP-RR, 0.72\,\%,
+0.30\,\% [0.15, 0.45] and 0.03\,\% for CP-CBS with $\kmax=4$, 8 and 16,
+0.02\,\% for ECBS and 0.00\,\% for CBS. PP-RR thus pays 6.2 times the excess of
+CP-CBS ($\kmax=8$). On the instances both solve, the paired median cost
+difference of CP-CBS ($\kmax=8$) is $-1.22$\,\% $[-1.69,-1.04]$ against PP-RR
+and $+0.29$\,\% $[+0.13,+0.45]$ against ECBS: CP-CBS is cheaper than PP and
+slightly more expensive than ECBS. With every failure counted as 60\,s, median
+runtimes are 3.16--3.71\,s for every planner at $N=64$; at $N=128$ they are
+10.43\,s (PP-RR), 14.84--15.64\,s (CP-CBS), 19.21\,s (ECBS), 30.76\,s (CBS) and
+60\,s for PP-fixed, which fails on 71\,\% of the instances, so CP-CBS
+($\kmax=8$) runs at 0.814 times the median of ECBS. Per cell
+(Appendix~\ref{app:cells}), CP-CBS ($\kmax=8$) solves every instance at
+$N=128$ in the four cells where ECBS solves 70--90\,\%, and ECBS dominates it in
+four others, but with 10 instances per cell no per-cell success difference has
+an interval that excludes zero.
+
+\begin{table}[t]
+\caption{CP-CBS certificates at $N=128$: certified gap $\SOC/\LB_1-1$ on all
+solved instances and on those CBS failed, and plans certified
+optimal}\label{tab:cert}
+\centering
+\footnotesize
+\input{figs/tab-cert.tex}
+\end{table}
+
+\subsection{Certificates}
+Proposition~\ref{prop:bound} gives every CP-CBS plan an upper bound on its
+distance from the optimum (Table~\ref{tab:cert}). CP-CBS ($\kmax=8$) certifies
+99\,\% of its plans optimal at every $N\le32$ and 84\,\% at $N=64$. At $N=128$
+its median certified gap is 0.36\,\% (maximum 2.68\,\%) and 22\,\% of its plans
+are certified optimal; with $\kmax=16$ the median is 0.07\,\% and 40\,\% are
+optimal. The certificate matters most where the optimum is unknown: on the 30
+instances at $N=128$ that CBS failed and CP-CBS ($\kmax=8$) solved, it proves 3
+plans optimal and bounds the other 27 at a median gap of 0.57\,\% (0.54\,\% over
+all 30). ECBS also
+reports a bound (median 0.03\,\%), but only on the instances it solves, and PP
+has only $\LB_0$ (median 1.86\,\% for PP-RR).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figs/fig-kappa.pdf}
+  \caption{\textbf{The cap $\kmax$ moves CP-CBS from PP-RR to optimal
+  planning} (three cells at 30\,\% density, 30 instances per point; ``N'' is
+  $\kmax=N$ with $B=\infty$). (a)~Success rate. (b)~Median cost above the best
+  plan found in the sweep. (c)~Median runtime, failures counted as 60\,s. Dotted
+  and dashed lines: PP-RR and ECBS at $N=128$.}
+  \label{fig:kappa}
+\end{figure*}
+
+\subsection{The Cluster Cap}\label{sec:kappa}
+A sweep over $\kmax\in\{1,2,4,8,16,32\}$ ($B=10^3$) and $\kmax=N$ ($B=\infty$)
+on the three 30\,\%-density cells, $N\in\{16,32,64,128\}$, traces the whole
+range (Fig.~\ref{fig:kappa}). The endpoints behave as
+Proposition~\ref{prop:endpoints} predicts: with $\kmax=1$, CP-CBS returned the
+same plan cost, resolved conflicts, restarts, makespan and path length as PP-RR
+on all 120 instances, and with $\kmax=N$ it either certified optimality or
+timed out (15 and 15 instances at $N=128$). In between, the median cost at
+$N=128$ falls from 1.82\,\% ($\kmax=1$) through 1.28, 0.92, 0.53 and 0.38\,\%
+to 0.00\,\% ($\kmax=32$), while the success rate falls from 100\,\% ($\kmax\le2$)
+to 90 and 93\,\% ($\kmax=4$, 8), 87\,\% (16), 70\,\% (32) and 50\,\% ($\kmax=N$),
+against 47\,\% for CBS and 97\,\% for ECBS. The cost decreases in the median but not on
+every instance: a larger cap changes the clusters and hence the order and
+reservations of Phase~2. At $N\le32$ every cap of 4 or more solves every
+instance at a median cost of 0.00\,\%, so the cap matters only for large teams.
+An instrumented rerun (Appendix~\ref{app:mech}) shows that the cap binds: at
+$N=128$ and $\kmax=8$, the largest cluster reaches the cap in 88\,\% of the
+runs that reach Phase~2, conflicts that the cap forbids merging remain in
+93\,\%, and Phase~1 takes a median 54\,\% of the runtime.
+
+\subsection{Where PP's Extra Conflicts Come From}\label{sec:h4}
+Before the experiments we expected the number of conflicts a planner resolves
+to grow faster than the initial conflicts $N_0$ for CBS and in proportion to
+them for PP-RR (H4, Appendix~\ref{app:hyp}). The opposite holds: the slope of
+$\log(\text{resolved})$ on $\log N_0$ over solved runs with $N_0>0$ (where also
+resolved${}>0$) is 0.98 $[0.93,1.04]$ for CBS and 1.14 $[1.11,1.18]$ for PP-RR
+(bootstrap over the 90 maps). We had
+offered an untested reason: a drone that PP reroutes creates new conflicts with
+later drones, and every restart counts them again. The first half can be
+measured exactly. In one complete PP attempt, the conflicts resolved equal $N_0$
+plus the conflicts that the replanned paths add, net, with the shortest paths of
+the drones still to be planned; this is an identity of the bookkeeping, which
+our tests check. A solved run without restarts is one complete attempt. PP-RR
+solved 353 instances without a restart, 248 of them with $N_0>0$. On these 248
+runs the added conflicts are zero in the median at every team size up to
+$N=64$ and $-0.5$ at $N=128$, they sum to between $-1.8$ and $+0.6$\,\% of $N_0$
+at each team size, and the slope is 1.000 $[0.995,1.004]$. The $r_z$ study
+(Section~\ref{sec:rz}) records the added conflicts directly instead of
+deriving them from the identity: the identity holds on all 813 of its solved
+PP-RR runs without restarts, and on those with $N_0>0$ the slope is 0.995
+$[0.990,1.000]$, 1.000 $[0.995,1.005]$ and 1.000 $[0.996,1.005]$ at
+$r_z=0.4$, 0.6 and 0.8\,m.
+Rerouting therefore creates no net new conflicts, and
+that half of the explanation is refuted. Restarts explain the slope: PP-RR
+restarts in none of its 90 solved runs at $N=8$ but in 24 of 90 at $N=64$ and
+62 of 88 at $N=128$, and runs with restarts resolve a median 2.0--2.7 times
+their $N_0$, because every failed attempt counts its conflicts again. Within
+each group the slope is close to one (with restarts: 0.99 $[0.92,1.10]$), so the
+pooled slope above one comes from restarts concentrating at the largest $N_0$.
+CBS resolves its conflicts in one search without restarts.
+
+\subsection{Comparison with EECBS}\label{sec:eecbs}
+We repeated the comparison with EECBS~\cite{li2021eecbs} in a separate study of
+1350 runs (ECBS, EECBS and CP-CBS with $\kmax=8$) on the same nine cells, team
+sizes and seeds; our EECBS is not the full published solver
+(Section~\ref{sec:planners}). At $N=128$ (90 instances), EECBS solves 81
+(90\,\% [82, 95]), one more than ECBS (89\,\% [81, 94]), with the same median
+certified gap (0.03\,\%) and the same runtime (12.01 against 12.03\,s; paired
+ratio 1.005). In our setting the online-learned estimate thus brings no
+measurable gain over focal search. CP-CBS ($\kmax=8$) solves 86 (96\,\% [89,
+98]) in a median of 9.24\,s with a median certified gap of 0.36\,\%, $+5.6$
+points more than EECBS (paired bootstrap interval $[-2.2,+13.3]$, which
+includes zero): it solves 9 instances that EECBS does not, and EECBS solves 4
+that CP-CBS does not. On instances both solve it costs $+0.30$\,\%
+$[+0.18,+0.45]$ more, with a paired median runtime 0.849 times that of EECBS. No
+per-cell interval excludes zero. Both planners succeed more often here than in
+the main study (CP-CBS 96 against 91\,\%, ECBS 89 against 87\,\%) with the same
+code, seeds and limits, because success at $N=128$ depends on runtimes near
+the 60\,s limit; we therefore compare planners only within a study. The
+advantage of CP-CBS over bounded-suboptimal search is an unresolved success
+gain at $N=128$ paid with a small, significant cost premium, and we do not
+claim that it beats EECBS with its published enhancements, which we did not
+implement.
+
+\begin{table}[t]
+\caption{MovingAI maps in the point model: instances solved out of 10 per
+team size $k$ (60\,s per run; EECBS*: the official code, whose $w{=}1$ runs give
+the optimum $C^\star$)}\label{tab:movingai}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{figs/tab-movingai.tex}
+\end{table}
+
+\subsection{Official EECBS on MovingAI Maps}\label{sec:movingai}
+To check our planners against an independent implementation, we ran them and
+the official EECBS code~\cite{li2021eecbs} (pinned commit, 60\,s per run) on two
+standard MAPF maps~\cite{stern2019}, random-32-32-20 with $k=10$ to 60 agents
+and warehouse-10-20-10-2-1 with $k=20$ to 100, using the first $k$ agents of
+the ten random scenarios of each map. With point agents
+($r=r_z=0.125$\,m on 0.5\,m cells and one layer),~\eqref{eq:step} reports
+exactly the vertex and swap conflicts of standard MAPF (an exhaustive test
+over all relative moves), so the official solver with $w=1$ returns the optimum
+$C^\star$ of our model; it did so on 101 of the 110 instances
+(Table~\ref{tab:movingai}). On every instance where both solved, our CBS matched
+$C^\star$ (33 instances), no planner returned a cost below $C^\star$ or a lower
+bound above it, our ECBS stayed within its bound (at most $1.048\,C^\star$,
+against $1.029\,C^\star$ for the official EECBS with $w=1.2$), and our
+verifier accepted every plan, the official ones included. CP-CBS ($\kmax=8$)
+solved 93 of these instances at a median $1.033\,C^\star$ (at most
+$1.163\,C^\star$) and PP-RR all 101 at a median $1.107\,C^\star$, against
+$1.002\,C^\star$ for ECBS: on these dense 2D instances, CP-CBS stays between PP
+and bounded-suboptimal search in cost, but far less close to the optimum than
+in our 3D benchmark. The official C++ solver with $w=1.2$ was a median 11 times
+faster than our ECBS on the same instances (wall-clock time, including its
+start-up), so we compare solutions, not runtimes. This check also exposed an indexing error in our grid code that
+affected only one-layer maps (a vertical move had the same index offset as a
+move in $y$); we fixed it and added a regression test. On 3D maps the move table
+is unchanged, so no 3D result is affected.
+
+\subsection{Sensitivity to the Downwash Radius}\label{sec:rz}
+The vertical radius $r_z=0.6$\,m is a modeling choice~\cite{kiran2025downwash}. We
+reran PP-RR, CBS, ECBS and CP-CBS ($\kmax=8$) with $r_z\in\{0.4,0.6,0.8\}$\,m on
+all nine cells (4320 runs, each plan verified at its own $r_z$ and none
+rejected; Appendix~\ref{app:rz}). At $N=128$, CP-CBS stays cheaper than PP-RR
+(paired cost difference $-1.29$, $-1.19$ and $-1.48$\,\%) and solves more than
+CBS ($+17.8$, $+34.4$, $+50.0$ points), all intervals excluding zero. Against
+ECBS its success difference stays unresolved ($+4.4$, $+6.7$, $+5.6$ points;
+every interval includes zero), but its cost premium grows from $0.00$ to
+$+0.30$ $[+0.16,+0.45]$ and $+0.91$\,\% $[+0.70,+1.06]$, and the certified gap
+with it (median 0.00, 0.36, 1.06\,\%; Table~\ref{tab:rz}): larger downwash
+removes the cost parity with ECBS.
+
+\subsection{Trajectories and Flight}\label{sec:dyn}
+The trajectory layer (Section~\ref{sec:traj}) ran, untimed, on every verified
+plan that our planners returned in the EECBS, $r_z$ and MovingAI studies (the
+211 plans of the official solver were verified but not refined) and certified
+all of them: 1312 of 1312 plans in the EECBS study, 4148 of 4148 in the $r_z$
+study (each at its own $r_z$) and 441 of 441 on the MovingAI maps, with a
+smallest certified separation of 2.002 (2 is required; Table~\ref{tab:traj}).
+Repairs added stops to 194, 1493 and 237 of these plans (at most 17, 60 and 30
+stops). In every study the median plan flew through at least 99.9\,\% of its
+straight waypoints at full speed, and every plan through at least 96.4\,\%.
+Refining a plan took at most 0.51\,s.
+
+\begin{table}[t]
+\caption{Trajectory layer on every verified plan of our planners: plans refined, plans
+certified, smallest certified $\|E^{-1}\Delta\|$ (2 required; plans in which
+no pair comes near are not counted), plans with stops added, and the longest
+refinement time}\label{tab:traj}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\input{figs/tab-traj.tex}
+\end{table}
+
+To see whether the separation survives dynamically limited flight, we
+simulated point-mass drones (3\,m/s, 6\,m/s$^2$) that track the CP-CBS
+($\kmax=8$) plans of 18 instances with a PD law, with acceleration feedforward
+for the trapezoid and the refined trajectories (Appendix~\ref{app:dyn}). At the planned schedule, constant-speed motion
+violates separation or obstacle clearance on all 18 (separation on 14 at the
+lower bandwidth), and so does a stop-and-go trapezoid in every step (separation
+on 17); both
+requirements hold on all 18 only after a time stretch of 1.64 (0.61\,m/s) and
+1.17 (0.85\,m/s). The refined trajectories keep both on 11 of the 18 plans at
+the planned schedule and on all 18 after a stretch of at most 1.125 (median 1).
+
+We then flew plans in gym-pybullet-drones~\cite{panerati2021learning}
+(Crazyflie CF2X, its PID controller at 48\,Hz, PyBullet at 240\,Hz). The plans
+of 12 instances (random, urban and warehouse cells at 20\,\% density, $N=16$
+and 32, two seeds) were \emph{scaled by 0.4} to Crazyflie size ($h=0.2$\,m,
+$r=0.08$\,m, $r_z=0.24$\,m; the tip radius of the CF2X is 0.063\,m) and flown at
+0.1--0.4\,m/s (0.25--1\,m/s unscaled), once with the stop-and-go trapezoid and
+once with the refined trajectories. Obstacles exist only in the geometric
+check. We flew each plan with the simulator's downwash force off, with it on
+(stock \texttt{PYB\_DW}), and with a modified downwash whose force is capped at
+the source's weight; the stock force grows as $1/\Delta z^2$ and exceeds that
+weight directly below a drone closer than 0.54\,m (1.24 times at 0.48\,m, twice
+the scaled $r_z$), so the cap is our modification, not the simulator's model. A
+flight is \emph{drone-safe} if every pair keeps $\|E^{-1}\Delta\|\ge2$ with the
+scaled ellipsoid, no drone--drone contact is reported and no drone falls to the
+floor. Table~\ref{tab:flight} (Appendix~\ref{app:dyn}) gives the results of the
+288 flights. No flight had a drone--drone contact; the closest centers were
+0.108\,m apart with the trapezoid and 0.155\,m with the refined trajectories.
+Without downwash, the refined trajectories keep all 12 plans drone-safe at 0.1
+and 0.2\,m/s, 8 at 0.3 and 7 at 0.4\,m/s, and the trapezoid 12, 10, 8 and 8;
+the failures are separation margins (as low as 1.53 of the required 2), and
+they grow with the median tracking error, from 0.03\,m at 0.1\,m/s to 0.21\,m
+at 0.4\,m/s, which is large against the scaled radius of 0.08\,m (the CF2X
+itself takes 0.063\,m of it). The capped downwash changes
+these counts by at most one flight (refined 12, 12, 8, 8; trapezoid 12, 10, 8,
+7). With the stock downwash, 38 (trapezoid) and 36 (refined) of 48 flights lose
+a drone to the floor, and at most 3 of the 12 plans per speed are drone-safe.
+The obstacle clearance $r$ holds in only 4 of the 144 flights of each profile.
+In this simulator the planner's ellipsoid thus keeps the vehicles apart with
+the refined trajectories up to 0.2\,m/s at this scale, without downwash or
+under the capped downwash, but not under the stock force or at the nominal
+speed, and the stock controller does not track closely enough to keep the
+obstacle clearance. The simulation has no wind or state estimation, and the
+scaling and speeds are our choices.
+
+\section{Discussion and Conclusion}\label{sec:discussion}
+CP-CBS replaces the choice between an optimal and a prioritized planner by one
+knob whose effect is measured on every instance. In our benchmark its clearest trade-off appears
+at the largest teams: at $N=128$, $\kmax=8$ keeps a success rate close to that
+of ECBS (91\,\% against 87\,\%, overlapping intervals), runs at 0.814 times its
+median runtime, and pays 6.2 times less excess cost than PP-RR, while bounding
+the gap of every plan it returns, including the 30 instances CBS could not
+solve. The price is a small but significant cost premium over ECBS on commonly
+solved instances ($+0.29$\,\%) and a lower success rate than PP-RR (98\,\%).
+Larger caps lower the cost without a consistent runtime penalty but raise the
+failure rate (Fig.~\ref{fig:kappa}). Because the certificate is available on
+every instance, a user can raise $\kmax$ only where the certified gap is too
+large.
+These claims are bounded by four checks. Against our EECBS the success gain
+at $N=128$ is $+5.6$ points with an interval that includes zero, so we do not
+claim to outperform bounded-suboptimal search on success. On the denser 2D
+MAPF maps, where our CBS reproduces the optimum of the official EECBS, the cost
+ordering is the same (ECBS below CP-CBS below PP-RR), but CP-CBS is a median
+3.3\,\% above the optimum, so the small gaps of our 3D benchmark do not carry
+over to dense 2D instances (Section~\ref{sec:movingai}). When the downwash
+radius grows, CP-CBS stays cheaper than PP, but its cost premium over ECBS rises
+to $+0.91$\,\% at $r_z=0.8$\,m without a resolved success difference
+(Section~\ref{sec:rz}). And flight needs care: in point-mass tracking, constant-speed
+plans keep separation and clearance only when slowed to 0.61\,m/s, while the
+certified trajectories of our trajectory layer need at most a 1.125 stretch; in
+a physics simulator with Crazyflie dynamics, the refined trajectories keep all
+12 plans drone-safe only at 0.1--0.2\,m/s (scaled), without downwash or under
+the downwash model we capped, and under the stock model most flights lose a
+drone (Section~\ref{sec:dyn}).
+
+\emph{Limitations.} The evidence comes from one generator per map family, one
+world and voxel size, three densities and Python implementations, so absolute
+runtimes are not comparable with compiled planners. In 3D all baselines are our
+own, because the official EECBS handles only 2D grids, and our EECBS omits the
+published enhancements. Per-cell differences are exploratory. A plan's
+separation guarantee holds for its motion model, drones of radius 0.2\,m and
+exact timing; the trajectory layer extends it to $C^2$ trajectories on the same
+paths and schedule, whose reference respects 3\,m/s and 6\,m/s$^2$ only when
+stretched in time (by 1.387 for 5898 of the 5901 plans we refined and by 1.146
+for the other 3), and timing errors in flight are not covered. With the same conflict test, the tip radius of a
+7-inch quadrotor (0.236\,m) leaves less than 1\,mm of the assumed margin on a
+0.5\,m grid, and keeping the 0.08\,m margin requires a 0.79\,m voxel.
+
+\emph{Future work} includes the MAPF/C roadmaps of~\cite{honig2018}, which need
+a roadmap version of our conflict test, adapting $\kmax$ to the certified gap,
+trajectories that need no time stretch~\cite{pan2025hierarchical}, and
+closed-loop flight with obstacles in the simulator and then on hardware. In summary, CP-CBS is neither a faster CBS nor a more
+reliable PP: it is a planner whose distance from optimality is known on every
+instance and adjustable by one parameter.
+
+\section*{Acknowledgment}
+The code for this project was developed and tested with OpenResearch
+(\url{https://github.com/alphaXiv/OpenResearch}).
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\appendices
+
+\section{Proofs}\label{app:proofs}
+
+Throughout, a \emph{plan} of a drone set $P\subseteq I$ is collision-free if
+every pair of drones in $P$ is separated at all times and every path stays in
+$V$; $C^\star(P)$ is the minimum sum of costs over such plans (with
+$C^\star(P)=\infty$ if there is none), and $C^\star=C^\star(I)$. We assume, as
+in Section~\ref{sec:planners}, that the horizon and expansion limits of the
+low-level search do not bind, so that the low-level search returns a cheapest
+path satisfying its constraints and reservations whenever one exists, and CBS
+called on a set $P$ without reservations returns a plan of cost $C^\star(P)$
+whenever it terminates successfully.
+
+\begin{lemma}[Restriction]\label{lem:restrict}
+If $\pi_I$ is a collision-free plan of $I$ and $P\subseteq I$, then its
+restriction $\pi_P$ is a collision-free plan of $P$; hence
+$\SOC(\pi_P)\ge C^\star(P)$.
+\end{lemma}
+\begin{IEEEproof}
+Separation~\eqref{eq:sep} is a condition on pairs of drones, so it holds for
+every pair in $P$ if it holds for every pair in $I$; paths are unchanged.
+\end{IEEEproof}
+
+\begin{lemma}[Superadditivity]\label{lem:super}
+If $\mathcal{C}$ is a partition of $I$, then
+$\LB_0\le\sum_{P\in\mathcal{C}}C^\star(P)\le C^\star$.
+\end{lemma}
+\begin{IEEEproof}
+Let $\pi^\star$ be an optimal plan of $I$ (if none exists, $C^\star=\infty$
+and the right inequality is trivial). By Lemma~\ref{lem:restrict},
+$C^\star=\sum_{P\in\mathcal{C}}\SOC(\pi^\star_P)\ge\sum_{P\in\mathcal{C}}C^\star(P)$.
+For the left inequality, every path of drone $i$ has cost $T_i\ge d(s_i,g_i)$,
+so $C^\star(P)\ge\sum_{i\in P}d(s_i,g_i)$; summing over the partition gives
+$\LB_0$.
+\end{IEEEproof}
+
+\begin{IEEEproof}[Proof of Proposition~\ref{prop:bound}]
+We show the invariant that, throughout Phase~1, every cluster $P\in\mathcal{C}$
+holds a collision-free plan $\pi_P$ with $\SOC(\pi_P)=C^\star(P)$. Initially each
+cluster is a single drone with a shortest path, of cost $d(s_i,g_i)=C^\star(\{i\})$.
+A successful merge replaces $P$ and $Q$ by $P\cup Q$ with the plan CBS returns
+without reservations, which costs $C^\star(P\cup Q)$; a failed merge changes
+no plan. Phase~1 never changes the partition property of $\mathcal{C}$. At the
+end of Phase~1, therefore, $\LB_1=\sum_{P\in\mathcal{C}}C^\star(P)$, and
+Lemma~\ref{lem:super} gives $\LB_0\le\LB_1\le C^\star$. For any returned plan,
+$\SOC/C^\star\le\SOC/\LB_1$, and $\SOC=\LB_1$ implies $\SOC\le C^\star$, i.e.,
+optimality.
+\end{IEEEproof}
+
+\begin{IEEEproof}[Proof of Proposition~\ref{prop:endpoints}]
+(a) Let $\sigma$ be the order of the successful Phase-2 pass and $\hat\pi$ the
+returned plan. Inside each cluster the plan is conflict-free, since it is
+either a Phase-1 plan returned by CBS (or a single path) or a plan returned by
+CBS in Phase~2, and CBS returns only conflict-free plans. For two clusters
+$\sigma_a$ and $\sigma_b$ with $a<b$, the plan of $\sigma_a$ is never changed
+after step $a$; at step $b$ the plan of $\sigma_b$ is either kept because it has
+no conflict with the reserved paths $R$, which include the final plan of
+$\sigma_a$, or replanned by CBS with $R$ reserved, and the low-level search
+prunes every move that conflicts with a reserved path, including waits at the
+goal after the reserved drones have arrived. Hence no pair of drones has a
+conflict in any step. Because~\eqref{eq:step} is exact for the motion model,
+the absence of conflicts in every step means that~\eqref{eq:sep} holds at
+every time $\tau\ge0$, and every path stays in $V$, so the plan is
+collision-free.
+
+(b) With $\kmax=1$ no pair satisfies $|P|+|Q|\le1$, so Phase~1 performs no
+merge and every cluster is a single drone with its shortest path. The cluster
+key is then $d(s_i,g_i)$ with ties by index, which is the PP-fixed order. CBS
+on a single drone has no internal conflicts, so it returns the path of the
+low-level search with $R$ reserved, which is the step of PP; keeping a plan
+without conflicts is PP's rule; and a restart draws a random order of
+single-drone clusters, i.e., of drones. Given the same random orders, every
+step coincides, so both return the same plan.
+
+(c) With $\kmax\ge N$, the size condition holds for every pair of clusters, so
+Phase~1 attempts to merge every conflicting pair. With $B=\infty$, CBS on
+$P\cup Q$ terminates successfully whenever $C^\star(P\cup Q)<\infty$, which holds
+by Lemma~\ref{lem:restrict} whenever the instance has a collision-free plan; if
+it has none, CP-CBS never returns a plan, so there is nothing to show. Every
+merge reduces $|\mathcal{C}|$ by one, so Phase~1 ends after at most $N-1$ merges,
+and it ends only when no conflict between clusters remains. The first Phase-2
+pass therefore keeps every Phase-1 plan, and the returned plan has
+$\SOC=\LB_1\le C^\star$ by Proposition~\ref{prop:bound}; as it is
+collision-free by (a), $\SOC=C^\star$.
+\end{IEEEproof}
+
+The bound needs no extra search: $\LB_1$ is the sum of costs that Phase~1 has
+already computed, and Proposition~\ref{prop:endpoints}(c) is its special case
+in which Phase~2 keeps every plan.
+
+\section{Run Details}\label{app:runs}
+The main study (3150 runs) ran on an Apple M5 laptop, one CPU thread per run,
+with three cells in parallel and the runs of a cell in sequence, so the
+planners compared on an instance ran under the same load. The $\kmax$ sweep
+(1200 runs) and the instrumented rerun (1350 runs) ran on an 8-core Intel Xeon
+virtual machine with Python~3.13. The EECBS study, its validation, the $r_z$
+study, the MovingAI study, the tracking study and the flights ran on the M5
+laptop with Python~3.12, the timed studies with at most four runs at a time and
+the flights, which run in simulated time, on its efficiency cores. Each study
+takes the best plan of an instance within its own runs, and its runtimes and
+timeouts are compared only within the study. Each study is defined by
+its own configuration file and writes one record per run, flushed after every
+run; the analysis scripts read only these records. The rerun used the three
+caps of the main study on all nine cells. The search is deterministic, so it
+reproduced the main study's sum of costs on every instance both solved;
+success differed on 4 of 450 instances for $\kmax=8$, all failed in the main
+study and solved in the rerun, a timing effect of the different machine. Smaller
+teams than $N=8$ were left out because they rarely conflict: in a pilot on
+random clutter, 8 of 10 instances with $N=8$ had no conflict among the drones'
+shortest paths. To validate our EECBS, we ran it with $w\in\{1,1.05,1.2\}$ on 178
+instances ($N=8,16$, nine cells, 10 seeds) whose optimum $C^\star$ CBS proved within 30\,s
+(534 runs): every plan was verified and had $\SOC\le w\LB$, $\LB\le C^\star$
+and $\SOC\le wC^\star$; at $w=1$ all 178 were optimal, and at $w>1$ the worst
+$\SOC/C^\star$ was 1.0036 (169 of 178 optimal).
+
+\begin{table}[t]
+\caption{Main study per cell at $N=128$ (10 instances each): solved (\%) and
+median cost above the best plan found (\%)}\label{tab:cells}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\input{figs/tab-cells.tex}
+\end{table}
+
+\section{Per-Cell Results and Failures}\label{app:cells}
+Table~\ref{tab:cells} breaks $N=128$ down by cell. CP-CBS ($\kmax=8$) solves
+every instance while ECBS does not in random-10 and random-30 (ECBS 90\,\%),
+warehouse-10 (80\,\%) and warehouse-20 (70\,\%). ECBS dominates it in four cells:
+in random-20 both solve every instance and ECBS is cheaper (0.02\,\% against
+0.40\,\%), in urban-10 both solve 80\,\% and ECBS is cheaper, and in urban-30
+(90\,\% against 70\,\%) and warehouse-30 (100\,\% against 80\,\%) ECBS also solves
+more. None of the nine per-cell success differences between CP-CBS and ECBS has
+a paired bootstrap interval that excludes zero, and we test nine cells against
+four baselines without a multiplicity correction, so this pattern is
+exploratory. PP-RR has the highest success rate, or ties for it, in every
+family but pays a per-cell median excess of 1.29--2.27\,\%, 2.5 to 17.1 times
+that of CP-CBS ($\kmax=8$) in the seven cells where the latter is not zero.
+
+In the rerun, $\kmax=8$ failed on 4 of 90 instances at $N=128$: twice the time
+ran out inside a single Phase-1 merge, and twice in Phase~2 after a median of 8
+restarts with conflicts left by the cap; no failure returned ``no plan''. In
+the four cells where ECBS dominates, the causes differ. In random-20, CP-CBS
+fails nowhere and loses on cost only. The three urban-30 failures of the main
+study were solved in the rerun, so they are timing-sensitive. Of the two
+failures in urban-10 and the two in warehouse-30, one in each timed out inside
+a Phase-1 merge (after 5 and 1 failed merges) and the other in Phase~2 with
+conflicts left by the cap (17 restarts in warehouse-30). In the rerun, two of
+these seven instances thus timed out inside a Phase-1 merge.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figs/fig-mech.pdf}
+  \caption{\textbf{CP-CBS is merge-dominated at large $N$} (instrumented
+  rerun). (a)~Share of drones in clusters of each size at the end of Phase~1,
+  $N=128$. (b)~Share of the total runtime, summed over the solved runs of
+  $\kmax=8$, in setup (heuristics and shortest paths), Phase~1 and Phase~2. (c)~Phase in which the 60\,s
+  ran out, failed runs at $N=128$.}
+  \label{fig:mech}
+\end{figure*}
+
+\section{Downwash Sensitivity}\label{app:rz}
+We reran PP-RR, CBS, ECBS
+and CP-CBS ($\kmax=8$) with $r_z\in\{0.4,0.6,0.8\}$\,m on all nine cells
+(4320 runs; $N\in\{16,32,64,128\}$, 10 seeds). The runner rebuilds the
+conflict tables for each $r_z$, reproduces the original ones at 0.6\,m, and
+verifies each plan with the independent verifier at the same $r_z$; no plan was
+rejected. At 0.6\,m the rerun returns the same plan as the main study on all
+1366 runs that both solved, but its runs took a median 0.51 times as long, so
+10 runs that timed out in the main study finished here (and one CBS run that
+finished in 53\,s there timed out). Its success rates at $N=128$ are therefore
+up to 5 points above those of Table~\ref{tab:main}, and we compare success only
+within the study. Results are at $N=128$ (90 instances per value; intervals
+are 95\,\% paired bootstrap intervals over the 90 maps, and Wilson intervals
+for single rates). A larger $r_z$ makes the instances harder: the median
+initial conflicts $N_0$ rise from 63.5 to 137, and CBS solves 79\,\% [69, 86],
+61\,\% [51, 71] and 47\,\% [37, 57]. CP-CBS stays cheaper than PP-RR (paired
+cost difference $-1.29$\,\% $[-1.59,-1.06]$, $-1.19$\,\% $[-1.68,-1.01]$,
+$-1.48$\,\% $[-1.75,-1.15]$), although PP-RR solves more at 0.6\,m ($-4.4$
+points $[-8.9,-1.1]$; the other two intervals include zero), and CP-CBS solves
+more than CBS ($+17.8$, $+34.4$, $+50.0$ points; all intervals exclude zero).
+Against ECBS its success difference is $+4.4$ $[-2.2,+11.1]$, $+6.7$
+$[-1.1,+14.4]$ and $+5.6$ $[-1.1,+13.3]$ points, so no gain is resolved, while
+its cost premium grows from $0.00$\,\% to $+0.30$\,\% $[+0.16,+0.45]$ and
+$+0.91$\,\% $[+0.70,+1.06]$, and the certified gap with it (median 0.00, 0.36
+and 1.06\,\%, with 66, 21 and 6\,\% of its plans proved optimal). The success
+difference to ECBS varies with density: at both 0.6 and 0.8\,m, CP-CBS solves
+three more of the 30 instances than ECBS on the 10\,\% cells and four more on
+the 20\,\% cells, but one and two fewer on the 30\,\% cells. With 30 instances
+per density we draw no density-specific conclusion. In short, a larger
+downwash radius preserves the cost advantage of CP-CBS over PP and its success
+advantage over CBS, removes its cost parity with ECBS, and leaves its success
+difference to ECBS unresolved.
+
+
+\begin{table}[t]
+\caption{Sensitivity to $r_z$ at $N=128$ (90 instances per value): median
+initial conflicts, solved (\%), median cost above the best plan found (\%) and
+median certified gap of CP-CBS}\label{tab:rz}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\input{figs/tab-rz.tex}
+\end{table}
+
+\section{Flyability Details}\label{app:dyn}
+A plan is a voxel sequence with instantaneous turns, so we checked in simulation
+whether its separation survives smooth, dynamically limited flight. Each drone
+is a point mass with speed limit 3\,m/s and acceleration limit 6\,m/s$^2$
+(limits we chose for a 7-inch quadrotor, not measured ones) that tracks its planned position
+with a critically damped PD law of bandwidth 4 or 8\,rad/s. We simulated the
+CP-CBS ($\kmax=8$) plans of 18 instances (five cells, $N=64$ and 128, two seeds;
+two further instances had no plan within 120\,s) and tested~\eqref{eq:step} on
+the simulated trajectories at 0.02\,s resolution, together with the clearance of
+the body ball from every occupied voxel (required: $r=0.2$\,m; the plan itself
+keeps 0.25\,m). Flown at the planned speed of 1\,m/s, the tracked trajectories
+deviate by up to 0.31\,m from the plan and violate at least one requirement on
+all 18 instances at each bandwidth: separation fails on 14/18 at 4\,rad/s and
+13/18 at 8\,rad/s (minimum $\|E^{-1}\Delta\|$ of 1.51 against the required 2),
+and the body comes closer than 0.2\,m to an obstacle on 18/18 at both (as close
+as 0.12\,m). A uniform time
+stretch leaves the planned geometry unchanged; we searched the smallest stretch
+(on a $1/64$ grid, assuming violations vanish monotonically) at which both
+requirements hold at both bandwidths. It is $1.64$ (0.61\,m/s) on all 18 plans for
+constant-speed motion, and $1.17$ (0.85\,m/s, peak 1.28\,m/s) with a stop-and-go
+trapezoidal profile in every plan step, shared by all drones so that the
+within-step geometry is that of the linear plan, plus acceleration feedforward.
+Equal values on all plans point to a common limiting event that we did not
+isolate. The refined trajectories of Section~\ref{sec:traj}, with acceleration
+feedforward, need a stretch of at most 1.125 (median 1; 11 of the 18 plans need
+none): at the planned schedule they deviate by at most 0.22\,m from their
+reference and violate separation on 6 plans (minimum 1.88) and clearance on one
+(0.17\,m). A min-snap trajectory was not tested. The check is idealized (no
+aerodynamics, wind or localization error): it is guidance for this model only.
+
+\begin{table}[t]
+\caption{Flights in gym-pybullet-drones, 12 plans per row (scaled by 0.4; $v$ in
+m/s; DW: downwash off, stock \texttt{PYB\_DW}, or capped at the source weight,
+our modification). Safe: ellipsoid separation, no contact and no fall; Sep.:
+smallest $\|E^{-1}\Delta\|$ (2 required); Err.: median over flights of the
+largest tracking error (m)}\label{tab:flight}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\input{figs/tab-flight.tex}
+\end{table}
+
+
+\section{Mechanism}\label{app:mech}
+At $N=128$, the solved runs of $\kmax=8$ make a median of 50 merges with a
+median of zero failed merges and zero restarts, although 27\,\% have at least
+one failed merge and 31\,\% at least one restart. In 88\,\% of the runs that
+reach Phase~2 the largest cluster has exactly eight drones, and in 93\,\%
+conflicts remain that the cap forbids merging (median 5 cluster pairs), against
+12\,\% with conflicts left by failed merges. With $\kmax=4$ the cap binds in
+every run; with $\kmax=16$ the largest cluster reaches it in 62\,\% of the runs.
+Still, 45\,\% of the drones stay singletons at $\kmax=8$
+(Fig.~\ref{fig:mech}(a)). Up to $N=32$ setup dominates (a median 86\,\% of a
+run's time at $N=32$). At $N=128$, Phase~1 takes a median 54\,\% of a run's
+time, setup 25\,\% and Phase~2 15\,\%; the Phase-1 share grows from 43\,\% at
+$\kmax=4$ to 62\,\% at 16. Summed over the runs, which weights the long ones
+more, the shares at $N=128$ are 51\,\%, 20\,\% and 29\,\%
+(Fig.~\ref{fig:mech}(b)).
+
+\section{Pre-Registered Hypotheses}\label{app:hyp}
+Before any experiment we stated four hypotheses.
+\emph{H1:} with $N_{50}$ the smallest $N$ at which a planner's success falls
+below 50\,\%, $N_{50}(\text{CBS})\le N_{50}(\text{ECBS})\le N_{50}(\text{PP-RR})$
+in every cell, with CBS strictly below PP-RR. It holds in 2 of 9 cells
+(random-30, urban-30); in the other seven no planner falls below 50\,\% up to
+$N=128$, so $N_{50}=\infty$ for all three and the strict part cannot hold. H1
+is therefore not testable at these team sizes and we draw no conclusion from
+it. \emph{H2:} the median $\SOC/\LB_0$ of PP-RR increases with $N$ and density
+and is highest in the warehouse family. It never decreases with $N$ and is
+larger at $N=128$ than at $N=8$ in all 9 cells, but it does not increase with
+density in any family, and the highest value is in urban-30 (1.023), not in the
+warehouse family. \emph{H3:} for each $N\ge16$, CP-CBS ($\kmax=8$) is not
+dominated (in success and median cost on commonly solved instances) by any
+baseline in at least six of nine cells. It holds at $N=16$, 32 and 64 (9 of 9)
+and fails at $N=128$ (5 of 9; all four losses to ECBS). \emph{H4:} the slope of
+$\log(\text{resolved conflicts})$ on $\log N_0$ exceeds one for CBS and has an
+interval containing one for PP-RR. It is reversed (0.98 for CBS, 1.14 for
+PP-RR); Section~\ref{sec:h4} gives the intervals and tests our explanation.
+\end{document}

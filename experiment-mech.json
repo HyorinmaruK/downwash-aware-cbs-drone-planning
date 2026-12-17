@@ -1,0 +1,10 @@
+{
+  "families": ["random", "urban", "warehouse"],
+  "densities": [0.1, 0.2, 0.3],
+  "n": [8, 16, 32, 64, 128],
+  "seeds": 10,
+  "planners": ["cpcbs4", "cpcbs8", "cpcbs16"],
+  "time_limit_s": 60, "budget": 1000, "ecbs_w": 1.2,
+  "horizon": 600, "min_dist": 10, "prune_below": 0.1, "jobs": 3,
+  "instrument": true, "out_dir": "results/mech", "out_name": "mech.jsonl"
+}

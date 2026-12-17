@@ -1,0 +1,43 @@
+Frozen model: H=0.50 m, R=0.20 m, RZ=0.60 m; parametric tables reproduce geometry.VERTEX/STEP: True
+7-inch Mark4: wheelbase 0.295 m, prop 0.1778 m -> tip radius 0.2364 m; with the paper's 0.08 m margin 0.3164 m
+
+case                             r(m)   rz(m)  r<h/2  2r<h  hover-conflict offsets  conflicting (offset,ai,aj)  reach needed (frozen = (2,2,4))
+paper model                      0.200  0.600  True   True           5                   501               (2, 2, 4)
+7-inch, no margin                0.236  0.709  True   True           5                   501               (2, 2, 4)
+7-inch + margin                  0.316  0.949  False  False         27                  2107               (3, 3, 5)
+7-inch + margin, rz kept 0.6     0.316  0.600  False  False         17                  1313               (3, 3, 4)
+Largest r with tables identical to the frozen ones (rz = 3 r): 0.2372 m -> real margin left for a 7-inch tip radius: 0.0008 m (paper assumes 0.08 m)
+Largest r with tables identical to the frozen ones (rz = 0.6 m fixed): 0.2500 m -> real margin left for a 7-inch tip radius: 0.0136 m (paper assumes 0.08 m)
+
+Voxel size that keeps the frozen tables (same r/h and rz/h ratios): h = 0.5 * r / 0.2
+  7-inch, no margin    r=0.236 m -> h=0.591 m, rz=0.709 m; at dt=0.5 s the speed is 1.18 m/s; the 30x30x10 m box becomes 50x50x16 voxels
+  7-inch + margin      r=0.316 m -> h=0.791 m, rz=0.949 m; at dt=0.5 s the speed is 1.58 m/s; the 30x30x10 m box becomes 37x37x12 voxels
+  u-blox NEO-M8N autonomous, 2.5 m CEP (datasheet): 95 % horizontal radius 4.41 m; effective r = 4.73 m -> h = 11.83 m
+  RTK at 0.01 m CEP (order of magnitude of F9P class): 95 % horizontal radius 0.02 m; effective r = 0.33 m -> h = 0.84 m
+
+Timing slip: along-track displacement = speed x slip (the plan moves one voxel per 0.5 s step)
+  voxel 0.500 m, speed 1.00 m/s: slip 0.05 s -> 0.050 m (10 % of a voxel), slip 0.10 s -> 0.100 m (20 % of a voxel), slip 0.25 s -> 0.250 m (50 % of a voxel)
+  voxel 0.791 m, speed 1.58 m/s: slip 0.05 s -> 0.079 m (10 % of a voxel), slip 0.10 s -> 0.158 m (20 % of a voxel), slip 0.25 s -> 0.396 m (50 % of a voxel)
+
+Plans from CP-CBS (k=8, B=1000, 30 s) under the frozen model, re-checked with larger radii (all pairs, exact Eq. 2):
+  map            N  seed  solved  pair-steps / pairs in conflict for: 7in (r=0.236, rz=0.709) | 7in+margin (r=0.316, rz=0.949) | obstacle-touching steps 7in / 7in+margin
+  random-20    16     0  yes         0 / 0                         8 / 3                                 0 / 496   of 731 steps
+  random-20    32     0  yes         0 / 0                        17 / 8                                 0 / 1031  of 1473 steps
+  random-20    16     1  yes         0 / 0                         6 / 3                                 0 / 619   of 871 steps
+  random-20    32     1  yes         0 / 0                        19 / 10                                0 / 1159  of 1681 steps
+  random-20    16     2  yes         0 / 0                         4 / 2                                 0 / 507   of 723 steps
+  random-20    32     2  yes         0 / 0                        20 / 6                                 0 / 1054  of 1478 steps
+  urban-20    16     0  yes         0 / 0                         9 / 4                                 0 / 158   of 768 steps
+  urban-20    32     0  yes         0 / 0                        26 / 11                                0 / 310   of 1376 steps
+  urban-20    16     1  yes         0 / 0                         7 / 3                                 0 / 331   of 857 steps
+  urban-20    32     1  yes         0 / 0                        27 / 13                                0 / 559   of 1623 steps
+  urban-20    16     2  yes         0 / 0                         9 / 3                                 0 / 257   of 709 steps
+  urban-20    32     2  yes         0 / 0                        21 / 10                                0 / 475   of 1476 steps
+  warehouse-20    16     0  yes         0 / 0                         2 / 2                                 0 / 278   of 786 steps
+  warehouse-20    32     0  yes         0 / 0                        20 / 8                                 0 / 499   of 1499 steps
+  warehouse-20    16     1  yes         0 / 0                        13 / 4                                 0 / 132   of 632 steps
+  warehouse-20    32     1  yes         0 / 0                        22 / 8                                 0 / 293   of 1405 steps
+  warehouse-20    16     2  yes         0 / 0                         2 / 2                                 0 / 204   of 696 steps
+  warehouse-20    32     2  yes         0 / 0                        19 / 11                                0 / 288   of 1561 steps
+  total over 18 plans: 0 / 251 pair-steps in conflict (0 / 111 drone pairs); obstacle-touching steps (incl. waits) 0 / 8650 of 20345
+(runtime 35 s)

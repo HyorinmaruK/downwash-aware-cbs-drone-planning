@@ -1,0 +1,44 @@
+{
+ "entries": [
+  "ext.rz_bench"
+ ],
+ "families": [
+  "random",
+  "urban",
+  "warehouse"
+ ],
+ "densities": [
+  0.1,
+  0.2,
+  0.3
+ ],
+ "n": [
+  16,
+  32,
+  64,
+  128
+ ],
+ "seeds": 10,
+ "planners": [
+  "pp-rr",
+  "cbs",
+  "ecbs",
+  "cpcbs8"
+ ],
+ "rz": [
+  0.4,
+  0.6,
+  0.8
+ ],
+ "time_limit_s": 60,
+ "budget": 1000,
+ "ecbs_w": 1.2,
+ "horizon": 600,
+ "min_dist": 10,
+ "prune_below": 0.1,
+ "jobs": 3,
+ "trajectory": true,
+ "instrument": true,
+ "out_dir": "results/rz",
+ "out_name": "rz.jsonl"
+}

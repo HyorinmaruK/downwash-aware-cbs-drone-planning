@@ -1,0 +1,106 @@
+% Figure 1 (conflict geometry). Compile on its own with the standalone class,
+% which writes a tightly cropped PDF next to the source. Colors: Okabe-Ito palette.
+
+\documentclass[border=2pt]{standalone}
+\usepackage{tikz}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta, positioning, fit, backgrounds, calc, shapes.geometric}
+
+% Diagram text is sans, matching the matplotlib figures next to it — figure
+% text is its own typographic register and should be consistent across the
+% paper's figures, not with the body text. The face is set per style below,
+% never with \familydefault, which would follow this preamble into a paper and
+% turn its body text sans too. For a serif diagram to match plots built with
+% use_style(family="serif"), drop the \sffamily from the three font= styles.
+
+\definecolor{cmblue}{HTML}{0072B2}
+\definecolor{cmorange}{HTML}{E69F00}
+\definecolor{cmgreen}{HTML}{009E73}
+\definecolor{cmred}{HTML}{D55E00}
+\definecolor{cmpurple}{HTML}{CC79A7}
+
+\tikzset{
+  % Every picture starts from this: one arrow tip, one line weight, one font.
+  cmfig/.style={
+    font=\sffamily\footnotesize,
+    >={Stealth[round, length=4pt, width=3pt]},
+    line width=0.5pt,
+    node distance=6mm and 14mm,  % wide enough for a shape label on the edge
+  },
+  % A computation: something with parameters or a transform.
+  block/.style={
+    draw=black!55, fill=white, rounded corners=1pt,
+    minimum height=6.5mm, minimum width=15mm, inner sep=3pt, align=center,
+  },
+  % The contribution. Exactly one kind of thing in a figure should be accented.
+  ours/.style={block, draw=cmblue, fill=cmblue!7, line width=0.7pt},
+  % Context that must be present but is not the point.
+  muted/.style={block, draw=black!30, fill=black!3, text=black!65},
+  % A tensor, dataset, or artifact rather than an operation.
+  data/.style={
+    draw=black!45, fill=black!4, trapezium, trapezium left angle=72,
+    trapezium right angle=108, trapezium stretches body,
+    minimum height=6mm, inner sep=3pt, align=center,
+  },
+  flow/.style={->, draw=black!65},
+  % A gradient, stop-gradient, or otherwise non-forward path.
+  backflow/.style={->, draw=cmorange, dashed},
+  % Shapes, losses, and other annotations that ride on an edge.
+  edgelbl/.style={font=\sffamily\scriptsize, text=black!60, inner sep=1.5pt, fill=white},
+  % A named stage grouping several blocks.
+  stage/.style={draw=black!25, dashed, rounded corners=2pt, inner sep=4pt},
+  stagelbl/.style={font=\sffamily\scriptsize\itshape, text=black!55},
+}
+
+% Conflict geometry under the downwash model (paper Fig. 1).
+% Coordinates are in metres: voxel side h = 0.5 m, drone radii r = 0.2 m,
+% r_z = 0.6 m, so the exclusion region {q : ||E^{-1}(q - p_i)|| < 2} has
+% semi-axes 2r = 0.4 m and 2r_z = 1.2 m.
+\begin{document}
+\begin{tikzpicture}[cmfig]
+  % ---------------- (a) side view, x-z plane, 1 m = 1.3 cm ----------------
+  \begin{scope}[x=1.3cm, y=1.3cm]
+    % voxels whose centres lie in the exclusion region of drone i
+    \fill[cmred!14] (1.0,0.5) rectangle (1.5,3.0);
+    \draw[black!25, line width=0.3pt] (0,0) grid[step=0.5] (2.5,3.5);
+    % exclusion region of drone i (positions forbidden for another centre)
+    \draw[cmred, dashed, line width=0.6pt] (1.25,1.75) ellipse [x radius=0.4, y radius=1.2];
+    % occupancy ellipsoids E = diag(r, r, r_z)
+    \draw[cmblue, fill=cmblue!12, line width=0.6pt] (1.25,1.75) ellipse [x radius=0.2, y radius=0.6];
+    \draw[black!60, fill=black!8, line width=0.5pt] (1.75,2.25) ellipse [x radius=0.2, y radius=0.6];
+    \fill (1.25,1.75) circle [radius=0.03];
+    \fill (1.75,2.25) circle [radius=0.03];
+    \node[left=1pt]  at (1.05,1.75) {$i$};
+    \node[right=1pt] at (1.95,2.25) {$j$};
+    % voxel size
+    \draw[|-|, black!60, line width=0.4pt] (0,-0.12) -- node[below=0pt, font=\sffamily\scriptsize] {$h$} (0.5,-0.12);
+    \node[font=\sffamily\footnotesize\bfseries, anchor=south west, inner sep=1pt] at (-0.04,3.52) {(a)};
+  \end{scope}
+
+  % ---------------- (b) top view, x-y plane, 1 m = 2.9 cm ----------------
+  \begin{scope}[shift={(3.95cm,1.0cm)}, x=2.9cm, y=2.9cm]
+    \draw[black!25, line width=0.3pt] (0,0) grid[step=0.5] (1.5,1.0);
+    % positions halfway through the step, with horizontal radius r
+    \draw[cmblue, fill=cmblue!12, line width=0.6pt] (0.25,0.5) circle [radius=0.2];
+    \draw[black!60, fill=black!8, line width=0.5pt] (0.5,0.25) circle [radius=0.2];
+    \begin{scope}
+      \clip (0.25,0.5) circle [radius=0.2];
+      \fill[cmred!40] (0.5,0.25) circle [radius=0.2];
+    \end{scope}
+    \draw[cmblue, line width=0.6pt] (0.25,0.5) circle [radius=0.2];
+    % moves during one step: i leaves northwards while j enters i's voxel
+    \draw[->, black!80, line width=0.6pt] (0.25,0.25) -- (0.25,0.74);
+    \draw[->, black!80, line width=0.6pt] (0.75,0.25) -- (0.26,0.25);
+    % closest approach, reached halfway through the step
+    \draw[cmred, line width=0.7pt] (0.25,0.5) -- (0.5,0.25);
+    \draw[cmred, line width=0.3pt] (0.40,0.35) -- (0.78,0.66);
+    \node[font=\sffamily\scriptsize, text=cmred, anchor=south west, inner sep=1pt] at (0.77,0.65) {0.35\,m};
+    % start positions
+    \draw[black!80, fill=white] (0.25,0.25) circle [radius=0.022];
+    \draw[black!80, fill=white] (0.75,0.25) circle [radius=0.022];
+    \node[below=1pt] at (0.25,0.25) {$i$};
+    \node[below=1pt] at (0.75,0.25) {$j$};
+    \node[font=\sffamily\footnotesize\bfseries, anchor=south west, inner sep=1pt] at (-0.02,1.01) {(b)};
+  \end{scope}
+\end{tikzpicture}
+\end{document}

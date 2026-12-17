@@ -1,0 +1,69 @@
+{
+ "entries": [
+  "cfmp.bench",
+  "ext.validate_eecbs",
+  "ext.dynamics_study"
+ ],
+ "families": [
+  "random",
+  "urban",
+  "warehouse"
+ ],
+ "densities": [
+  0.1,
+  0.2,
+  0.3
+ ],
+ "n": [
+  8,
+  16,
+  32,
+  64,
+  128
+ ],
+ "seeds": 10,
+ "planners": [
+  "ecbs",
+  "eecbs-full",
+  "cpcbs8"
+ ],
+ "time_limit_s": 60,
+ "budget": 1000,
+ "ecbs_w": 1.2,
+ "horizon": 600,
+ "min_dist": 10,
+ "prune_below": 0.1,
+ "eecbs_w": 1.2,
+ "jobs": 3,
+ "trajectory": true,
+ "out_dir": "results/eecbs-full",
+ "out_name": "eecbs-full.jsonl",
+ "validation_out_dir": "results/eecbs-validation",
+ "dynamics": {
+  "out_dir": "results/dynamics",
+  "args": [
+   "--cells",
+   "random:0.1",
+   "random:0.2",
+   "random:0.3",
+   "urban:0.3",
+   "warehouse:0.3",
+   "--n",
+   "64",
+   "128",
+   "--seeds",
+   "2",
+   "--profiles",
+   "linear",
+   "trapezoid",
+   "refined",
+   "--bandwidths",
+   "4",
+   "8",
+   "--stretch-max",
+   "1",
+   "--bisect",
+   "0.015625"
+  ]
+ }
+}
